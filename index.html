@@ -1,0 +1,1229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>手势烟花秀 · 交互式烟花体验</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Inter", system-ui, -apple-system, sans-serif;
+      color: #f8fafc;
+      user-select: none;
+    }
+    #skyCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    .glass-panel {
+      background: rgba(10, 16, 36, 0.72);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 10px 35px rgba(0, 0, 0, 0.45);
+    }
+    .tilt-btn {
+      transform-style: preserve-3d;
+      will-change: transform;
+      transform: perspective(1000px) rotateX(0deg) rotateY(0deg) scale(1);
+    }
+    @keyframes pulseGlow {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.5); }
+      50% { box-shadow: 0 0 0 8px rgba(34, 211, 238, 0); }
+    }
+    .cam-active-pulse {
+      animation: pulseGlow 2s infinite;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body>
+  <!-- 主烟花画布 -->
+  <canvas id="skyCanvas"></canvas>
+
+  <!-- 顶部操作栏 -->
+  <header class="fixed top-3 left-3 right-3 z-20 flex items-center justify-end gap-2 pointer-events-none">
+    <div class="flex items-center gap-2 pointer-events-auto">
+      <button id="helpBtn" type="button" class="glass-panel hover:bg-white/15 text-slate-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition cursor-pointer" title="手势说明">
+        手势指南
+      </button>
+      <button id="toggleHudBtn" type="button" class="glass-panel hover:bg-white/15 text-slate-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium transition cursor-pointer">
+        隐藏面板
+      </button>
+    </div>
+  </header>
+
+  <!-- 摄像头画中画预览窗 -->
+  <div id="cameraPreviewBox" class="hidden fixed right-3 bottom-36 sm:bottom-28 z-20 glass-panel rounded-2xl p-1.5 w-36 sm:w-48 pointer-events-auto">
+    <div class="relative rounded-xl overflow-hidden bg-slate-950 aspect-[4/3]">
+      <video id="webcamVideo" class="hidden" playsinline muted></video>
+      <canvas id="handOverlayCanvas" class="w-full h-full block"></canvas>
+      <div id="camGestureBadge" class="absolute bottom-1 left-1 right-1 text-center text-[10px] sm:text-xs font-medium bg-black/65 text-amber-300 rounded-lg py-0.5 px-1.5 truncate">
+        等待识别手势...
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部控制面板 -->
+  <section id="controlDock" class="fixed bottom-4 left-3 right-3 z-20 flex justify-center pointer-events-none transition-all duration-300">
+    <div class="glass-panel rounded-2xl p-2 sm:p-2.5 pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+      <button id="cameraBtn" type="button" class="tilt-btn flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-medium bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-400/35 cursor-pointer">
+        <span>📷</span>
+        <span id="cameraBtnText">开启摄像头手势</span>
+      </button>
+      <div class="flex items-center gap-1.5 bg-white/5 border border-white/15 rounded-xl p-1">
+        <input id="textFireworkInput" type="text" value="2027" maxlength="10" placeholder="输入文字" class="w-20 sm:w-24 bg-transparent text-white text-xs sm:text-sm px-2 py-1 outline-none placeholder-slate-400 text-center font-medium" />
+        <button id="textFireworkBtn" type="button" class="tilt-btn flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 border border-amber-400/35 cursor-pointer">
+          <span>✨</span>
+          <span>文字烟花</span>
+        </button>
+      </div>
+      <button id="soundBtn" type="button" class="tilt-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-medium border border-white/15 bg-white/5 hover:bg-white/15 text-slate-200 cursor-pointer">
+        🔊 音效开
+      </button>
+    </div>
+  </section>
+
+  <!-- 手势指南弹窗 -->
+  <div id="helpModal" class="hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-panel rounded-3xl max-w-md w-full p-5 sm:p-6 text-slate-100 relative">
+      <div class="flex items-center justify-between mb-4">
+        <h2 class="text-lg font-semibold flex items-center gap-2">
+          <span>🖐️</span>
+          <span>手势交互指南</span>
+        </h2>
+        <button id="closeHelpBtn" type="button" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300 cursor-pointer">✕</button>
+      </div>
+
+      <div class="space-y-4 text-xs sm:text-sm">
+        <div class="bg-white/5 rounded-2xl p-3.5 border border-white/10">
+          <h3 class="font-semibold text-cyan-300 mb-2">📷 摄像头隔空手势</h3>
+          <ul class="space-y-1.5 text-slate-300">
+            <li><span class="text-white font-medium">🖐️ 张开手掌：</span>对着镜头张开手掌，随机在夜空绽放大小错落的绚丽烟花</li>
+          </ul>
+        </div>
+
+        <div class="bg-white/5 rounded-2xl p-3.5 border border-white/10">
+          <h3 class="font-semibold text-amber-300 mb-2">🖱️ 鼠标 / 触屏手势（无需摄像头）</h3>
+          <ul class="space-y-1.5 text-slate-300">
+            <li><span class="text-white font-medium">👆 点击 / 轻触：</span>在指定位置放烟花</li>
+            <li><span class="text-white font-medium">⬆️ 向上滑动：</span>沿滑动方向发射升空烟花</li>
+            <li><span class="text-white font-medium">⏳ 长按蓄力：</span>聚能光环变大，松手爆发超级烟花</li>
+            <li><span class="text-white font-medium">✨ 按住拖动：</span>划出闪烁的仙女棒轨迹</li>
+          </ul>
+        </div>
+      </div>
+
+      <button id="confirmHelpBtn" type="button" class="mt-5 w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-white font-medium text-sm transition cursor-pointer">
+        开始放烟花
+      </button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // DOM 元素
+      const canvas = document.getElementById('skyCanvas');
+      const ctx = canvas.getContext('2d');
+      const controlDock = document.getElementById('controlDock');
+      const toggleHudBtn = document.getElementById('toggleHudBtn');
+      const helpBtn = document.getElementById('helpBtn');
+      const helpModal = document.getElementById('helpModal');
+      const closeHelpBtn = document.getElementById('closeHelpBtn');
+      const confirmHelpBtn = document.getElementById('confirmHelpBtn');
+      const cameraBtn = document.getElementById('cameraBtn');
+      const cameraBtnText = document.getElementById('cameraBtnText');
+      const cameraPreviewBox = document.getElementById('cameraPreviewBox');
+      const webcamVideo = document.getElementById('webcamVideo');
+      const handOverlayCanvas = document.getElementById('handOverlayCanvas');
+      const handOverlayCtx = handOverlayCanvas.getContext('2d');
+      const camGestureBadge = document.getElementById('camGestureBadge');
+      const soundBtn = document.getElementById('soundBtn');
+      const textFireworkInput = document.getElementById('textFireworkInput');
+      const textFireworkBtn = document.getElementById('textFireworkBtn');
+
+      // 全局状态
+      let width = 0;
+      let height = 0;
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+      let currentStyle = 'random';
+      let soundEnabled = true;
+      let autoShowEnabled = false;
+      let autoShowTimer = null;
+      let hudHidden = false;
+
+      // 物理实体
+      const rockets = [];
+      const particles = [];
+      const sparklers = [];
+      const flashes = [];
+      const stars = [];
+      const skyline = [];
+
+      // 颜色主题库
+      const PALETTES = [
+        ['#ff4d6d', '#ff758f', '#ffb3c1', '#fff0f3'],
+        ['#ffd166', '#fca311', '#ff9f1c', '#ffffff'],
+        ['#38bdf8', '#818cf8', '#c084fc', '#e0f2fe'],
+        ['#34d399', '#10b981', '#a7f3d0', '#fef08a'],
+        ['#fb7185', '#f472b6', '#e879f9', '#fef08a'],
+        ['#22d3ee', '#06b6d4', '#f43f5e', '#fde047']
+      ];
+
+      // 音效系统 (Web Audio API)
+      let audioCtx = null;
+      function ensureAudio() {
+        if (!soundEnabled) return null;
+        if (!audioCtx) {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          if (!AudioContextClass) return null;
+          audioCtx = new AudioContextClass();
+        }
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+      }
+
+      function playLaunchSound() {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime;
+        const bufferSize = Math.floor(ac.sampleRate * 0.32);
+        const buffer = ac.createBuffer(1, bufferSize, ac.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+        }
+        const noise = ac.createBufferSource();
+        noise.buffer = buffer;
+
+        const filter = ac.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(350, now);
+        filter.frequency.exponentialRampToValueAtTime(1400, now + 0.28);
+        filter.Q.value = 3;
+
+        const gain = ac.createGain();
+        gain.gain.setValueAtTime(0.08, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(ac.destination);
+        noise.start(now);
+      }
+
+      function playBurstSound(power = 1) {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime;
+
+        // 低频闷响
+        const osc = ac.createOscillator();
+        const oscGain = ac.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(110 + Math.random() * 30, now);
+        osc.frequency.exponentialRampToValueAtTime(32, now + 0.35 * power);
+
+        oscGain.gain.setValueAtTime(Math.min(0.32, 0.2 * power), now);
+        oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38 * power);
+
+        osc.connect(oscGain);
+        oscGain.connect(ac.destination);
+        osc.start(now);
+        osc.stop(now + 0.4 * power);
+
+        // 高频炸裂声
+        const duration = 0.45 * power;
+        const bufferSize = Math.floor(ac.sampleRate * duration);
+        const buffer = ac.createBuffer(1, bufferSize, ac.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          const decay = Math.pow(1 - i / bufferSize, 1.8);
+          data[i] = (Math.random() * 2 - 1) * decay;
+        }
+        const noise = ac.createBufferSource();
+        noise.buffer = buffer;
+
+        const filter = ac.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(2200, now);
+        filter.frequency.exponentialRampToValueAtTime(350, now + duration);
+
+        const gain = ac.createGain();
+        gain.gain.setValueAtTime(Math.min(0.28, 0.18 * power), now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(ac.destination);
+        noise.start(now);
+      }
+
+      function showToast() {}
+
+      // 初始化城市剪影
+      function initSceneDecor() {
+        stars.length = 0;
+
+        skyline.length = 0;
+        let x = 0;
+        const groundY = height * 0.9;
+        while (x < width) {
+          const bw = 22 + Math.random() * 44;
+          const bh = 18 + Math.random() * Math.min(95, height * 0.14);
+          skyline.push({ x, y: groundY - bh, w: bw + 2, h: bh });
+          x += bw;
+        }
+      }
+
+      function resizeCanvas() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        canvas.style.width = width + 'px';
+        canvas.style.height = height + 'px';
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        initSceneDecor();
+      }
+
+      function pickStyle(explicitStyle) {
+        if (explicitStyle && explicitStyle !== 'random') return explicitStyle;
+        if (currentStyle !== 'random') return currentStyle;
+        const styles = ['chrysanthemum', 'willow', 'ring', 'sparkle'];
+        return styles[Math.floor(Math.random() * styles.length)];
+      }
+
+      function pickPalette(style) {
+        if (style === 'willow') {
+          return ['#fde047', '#facc15', '#f59e0b', '#fef9c3'];
+        }
+        return PALETTES[Math.floor(Math.random() * PALETTES.length)];
+      }
+
+      // 发射火箭
+      function launchRocket(targetX, targetY, options = {}) {
+        const startX = options.startX !== undefined ? options.startX : targetX + (Math.random() - 0.5) * 80;
+        const startY = options.startY !== undefined ? options.startY : height * 0.9;
+        const clampedTargetY = Math.max(height * 0.1, Math.min(height * 0.72, targetY));
+        const dx = targetX - startX;
+        const dy = clampedTargetY - startY;
+        const dist = Math.hypot(dx, dy);
+        const speed = Math.max(9.5, Math.min(16, dist / 24));
+        const angle = Math.atan2(dy, dx);
+
+        rockets.push({
+          x: startX,
+          y: startY,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          targetX,
+          targetY: clampedTargetY,
+          style: pickStyle(options.style),
+          text: options.text || null,
+          power: options.power || (0.75 + Math.random() * 0.95),
+          color: options.color || '#fde047',
+          trail: []
+        });
+        playLaunchSound();
+      }
+
+      // 文字烟花粒子生成（离屏采样）
+      function explodeTextFirework(x, y, text) {
+        const label = (text || '2027').trim().slice(0, 10) || '2027';
+        const palette = pickPalette('random');
+        playBurstSound(1.45);
+
+        flashes.push({
+          x,
+          y,
+          radius: 26,
+          maxRadius: 130,
+          color: palette[0],
+          alpha: 0.9
+        });
+
+        const off = document.createElement('canvas');
+        const octx = off.getContext('2d');
+        const fontSize = Math.max(42, Math.min(76, Math.floor(width / Math.max(4, label.length * 1.4))));
+        octx.font = `900 ${fontSize}px "PingFang SC", "Microsoft YaHei", "Inter", sans-serif`;
+        const textWidth = Math.ceil(octx.measureText(label).width) + 24;
+        const textHeight = Math.ceil(fontSize * 1.4);
+        off.width = Math.max(60, textWidth);
+        off.height = Math.max(60, textHeight);
+
+        octx.font = `900 ${fontSize}px "PingFang SC", "Microsoft YaHei", "Inter", sans-serif`;
+        octx.fillStyle = '#ffffff';
+        octx.textAlign = 'center';
+        octx.textBaseline = 'middle';
+        octx.fillText(label, off.width / 2, off.height / 2);
+
+        const imgData = octx.getImageData(0, 0, off.width, off.height).data;
+        const step = width < 640 ? 4 : 3;
+        const scale = width < 640 ? 0.9 : 1.15;
+
+        for (let py = 0; py < off.height; py += step) {
+          for (let px = 0; px < off.width; px += step) {
+            const alpha = imgData[(py * off.width + px) * 4 + 3];
+            if (alpha > 128) {
+              const dx = (px - off.width / 2) * scale;
+              const dy = (py - off.height / 2) * scale;
+              particles.push({
+                x: x + dx * 0.15,
+                y: y + dy * 0.15,
+                vx: dx * 0.088 + (Math.random() - 0.5) * 0.25,
+                vy: dy * 0.088 + (Math.random() - 0.5) * 0.25,
+                color: palette[Math.floor(Math.random() * palette.length)],
+                size: 2.3,
+                alpha: 1,
+                decay: 0.0075 + Math.random() * 0.004,
+                gravity: 0.012,
+                friction: 0.935,
+                twinkle: Math.random() < 0.4,
+                trail: []
+              });
+            }
+          }
+        }
+      }
+
+      // 烟花爆炸（盛大多层效果）
+      function explodeFirework(x, y, styleInput, power = 1.35) {
+        const style = pickStyle(styleInput);
+        const palette = pickPalette(style);
+        playBurstSound(Math.min(1.6, power));
+
+        // 爆炸中心瞬时光晕
+        flashes.push({
+          x,
+          y,
+          radius: 18 * power,
+          maxRadius: 95 * power,
+          color: palette[0],
+          alpha: 0.85
+        });
+
+        if (style === 'ring') {
+          const outerCount = Math.floor(84 * power);
+          const innerCount = Math.floor(48 * power);
+          const coreCount = Math.floor(26 * power);
+          const outerSpeed = (5.4 + Math.random() * 1.6) * power;
+          const innerSpeed = outerSpeed * 0.58;
+          for (let i = 0; i < outerCount; i++) {
+            const angle = (Math.PI * 2 * i) / outerCount;
+            particles.push({
+              x, y,
+              vx: Math.cos(angle) * outerSpeed,
+              vy: Math.sin(angle) * outerSpeed,
+              color: palette[0],
+              size: 2.8,
+              alpha: 1,
+              decay: 0.011,
+              gravity: 0.042,
+              friction: 0.976,
+              twinkle: false,
+              trail: []
+            });
+          }
+          for (let i = 0; i < innerCount; i++) {
+            const angle = (Math.PI * 2 * i) / innerCount;
+            particles.push({
+              x, y,
+              vx: Math.cos(angle) * innerSpeed,
+              vy: Math.sin(angle) * innerSpeed,
+              color: palette[2] || '#ffffff',
+              size: 2.4,
+              alpha: 1,
+              decay: 0.013,
+              gravity: 0.042,
+              friction: 0.975,
+              twinkle: true,
+              trail: []
+            });
+          }
+          for (let i = 0; i < coreCount; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const spd = Math.random() * 2.4 * power;
+            particles.push({
+              x, y,
+              vx: Math.cos(angle) * spd,
+              vy: Math.sin(angle) * spd,
+              color: '#fde047',
+              size: 2.0,
+              alpha: 1,
+              decay: 0.016,
+              gravity: 0.04,
+              friction: 0.965,
+              twinkle: true,
+              trail: []
+            });
+          }
+          return;
+        }
+
+        const isWillow = style === 'willow';
+        const isSparkle = style === 'sparkle';
+        const count = Math.floor((isWillow ? 115 : 135) * power);
+        const maxSpeed = (isWillow ? 5.8 : 7.0) * power;
+
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = (0.28 + Math.random() * 0.72) * maxSpeed;
+          particles.push({
+            x, y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            color: palette[Math.floor(Math.random() * palette.length)],
+            size: (isWillow ? 2.4 : 2.7) * Math.min(power, 1.45),
+            alpha: 1,
+            decay: isWillow ? 0.0065 + Math.random() * 0.0035 : 0.01 + Math.random() * 0.007,
+            gravity: isWillow ? 0.072 : 0.052,
+            friction: isWillow ? 0.964 : 0.974,
+            twinkle: isSparkle || Math.random() < 0.3,
+            trail: []
+          });
+        }
+
+        // 内层高亮花蕊，增强层次感
+        const innerCoreCount = Math.floor(34 * power);
+        for (let i = 0; i < innerCoreCount; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = (0.15 + Math.random() * 0.45) * maxSpeed * 0.6;
+          particles.push({
+            x, y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            color: '#ffffff',
+            size: 2.0,
+            alpha: 1,
+            decay: 0.016 + Math.random() * 0.008,
+            gravity: 0.045,
+            friction: 0.968,
+            twinkle: true,
+            trail: []
+          });
+        }
+      }
+
+      // 掌心实时追踪状态（60fps 平滑插值 + 速度感应）
+      const palmTracker = {
+        visible: false,
+        isOpen: false,
+        rawX: 0,
+        rawY: 0,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        speed: 0,
+        lastBurstTime: 0,
+        lastWaveBurstTime: 0
+      };
+
+      // 仙女棒 / 掌心星尘火花（支持继承手掌速度）
+      function emitSparkler(x, y, count = 4, inheritVx = 0, inheritVy = 0) {
+        const colors = ['#fde047', '#fb923c', '#38bdf8', '#f472b6', '#ffffff'];
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = 0.6 + Math.random() * 2.6;
+          sparklers.push({
+            x: x + (Math.random() - 0.5) * 10,
+            y: y + (Math.random() - 0.5) * 10,
+            vx: Math.cos(angle) * speed + inheritVx * 0.28,
+            vy: Math.sin(angle) * speed - 0.4 + inheritVy * 0.28,
+            color: colors[Math.floor(Math.random() * colors.length)],
+            size: 1.6 + Math.random() * 1.8,
+            alpha: 1,
+            decay: 0.024 + Math.random() * 0.02
+          });
+        }
+      }
+
+      // 蓄力状态（支持鼠标/触控长按 & 摄像头握拳蓄力）
+      const pointerCharge = {
+        active: false,
+        x: 0,
+        y: 0,
+        startX: 0,
+        startY: 0,
+        startTime: 0,
+        isDragging: false
+      };
+
+      const camCharge = {
+        active: false,
+        x: 0,
+        y: 0,
+        startTime: 0
+      };
+
+      // 鼠标/触控手势事件
+      canvas.addEventListener('pointerdown', (e) => {
+        ensureAudio();
+        pointerCharge.active = true;
+        pointerCharge.x = e.clientX;
+        pointerCharge.y = e.clientY;
+        pointerCharge.startX = e.clientX;
+        pointerCharge.startY = e.clientY;
+        pointerCharge.startTime = performance.now();
+        pointerCharge.isDragging = false;
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        if (!pointerCharge.active) return;
+        const dist = Math.hypot(e.clientX - pointerCharge.startX, e.clientY - pointerCharge.startY);
+        if (dist > 14) {
+          pointerCharge.isDragging = true;
+          emitSparkler(e.clientX, e.clientY, 5);
+        }
+        pointerCharge.x = e.clientX;
+        pointerCharge.y = e.clientY;
+      });
+
+      function launchLivelyCluster(cx, cy, count = 2, basePower = 1.2) {
+        for (let i = 0; i < count; i++) {
+          setTimeout(() => {
+            const ox = (Math.random() - 0.5) * 220;
+            const oy = (Math.random() - 0.5) * 140;
+            const tx = Math.max(50, Math.min(width - 50, cx + ox));
+            const ty = Math.max(height * 0.12, Math.min(height * 0.68, cy + oy));
+            const p = Math.max(0.7, Math.min(1.85, basePower * (0.65 + Math.random() * 0.75)));
+            launchRocket(tx, ty, { power: p });
+          }, i * (90 + Math.random() * 140));
+        }
+      }
+
+      function handlePointerRelease(e) {
+        if (!pointerCharge.active) return;
+        const duration = performance.now() - pointerCharge.startTime;
+        const dx = e.clientX - pointerCharge.startX;
+        const dy = e.clientY - pointerCharge.startY;
+        const dist = Math.hypot(dx, dy);
+
+        if (duration > 380 && !pointerCharge.isDragging) {
+          // 长按蓄力超级烟花 + 周围随机伴随小烟花
+          const power = Math.min(2.0, 1.25 + (duration - 380) / 1000);
+          explodeFirework(pointerCharge.x, pointerCharge.y, currentStyle, power);
+          launchLivelyCluster(pointerCharge.x, pointerCharge.y, 2, 0.9);
+        } else if (dist > 45 && dy < -30) {
+          // 向上滑动发射（随机附带 1-2 发错落伴飞）
+          const targetX = Math.max(40, Math.min(width - 40, e.clientX + dx * 0.5));
+          const targetY = Math.max(height * 0.12, Math.min(height * 0.66, e.clientY - 120));
+          launchRocket(targetX, targetY, {
+            startX: pointerCharge.startX,
+            startY: Math.min(height * 0.9, pointerCharge.startY),
+            power: 0.95 + Math.random() * 0.7
+          });
+          if (Math.random() < 0.65) {
+            launchLivelyCluster(targetX, targetY, 1 + Math.floor(Math.random() * 2), 0.95);
+          }
+        } else if (!pointerCharge.isDragging) {
+          // 点击发射：大小随机，偶发连响
+          launchRocket(e.clientX, e.clientY, { power: 0.8 + Math.random() * 0.9 });
+          if (Math.random() < 0.45) {
+            launchLivelyCluster(e.clientX, e.clientY, 1, 0.85);
+          }
+        }
+        pointerCharge.active = false;
+      }
+
+      canvas.addEventListener('pointerup', handlePointerRelease);
+      canvas.addEventListener('pointercancel', () => {
+        pointerCharge.active = false;
+      });
+
+      // 主渲染循环
+      let frameTime = 0;
+      function animate(now) {
+        frameTime = now * 0.001;
+        requestAnimationFrame(animate);
+
+        // 纯黑夜空拖尾清屏
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+        ctx.fillRect(0, 0, width, height);
+
+        // 城市剪影与地平线
+        const groundY = height * 0.9;
+        ctx.fillStyle = '#050505';
+        for (let i = 0; i < skyline.length; i++) {
+          const b = skyline[i];
+          ctx.fillRect(b.x, b.y, b.w, b.h);
+        }
+        const waterGrad = ctx.createLinearGradient(0, groundY, 0, height);
+        waterGrad.addColorStop(0, 'rgba(8, 8, 10, 0.85)');
+        waterGrad.addColorStop(1, 'rgba(0, 0, 0, 0.95)');
+        ctx.fillStyle = waterGrad;
+        ctx.fillRect(0, groundY, width, height - groundY);
+
+        // 60fps 平滑掌心追踪与随掌舞动特效
+        if (cameraRunning && palmTracker.visible) {
+          const prevX = palmTracker.x;
+          const prevY = palmTracker.y;
+          palmTracker.x += (palmTracker.rawX - palmTracker.x) * 0.36;
+          palmTracker.y += (palmTracker.rawY - palmTracker.y) * 0.36;
+          palmTracker.vx = palmTracker.x - prevX;
+          palmTracker.vy = palmTracker.y - prevY;
+          palmTracker.speed = Math.hypot(palmTracker.vx, palmTracker.vy);
+
+          if (palmTracker.isOpen) {
+            // 掌心星尘光环
+            const pulse = 22 + Math.sin(frameTime * 8) * 4 + Math.min(18, palmTracker.speed * 0.6);
+            const auraGrad = ctx.createRadialGradient(
+              palmTracker.x, palmTracker.y, 2,
+              palmTracker.x, palmTracker.y, pulse * 1.6
+            );
+            auraGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+            auraGrad.addColorStop(0.35, 'rgba(251, 191, 36, 0.45)');
+            auraGrad.addColorStop(0.7, 'rgba(56, 189, 248, 0.18)');
+            auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.fillStyle = auraGrad;
+            ctx.beginPath();
+            ctx.arc(palmTracker.x, palmTracker.y, pulse * 1.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            // 随掌心速度甩出星尘丝带
+            const sparkCount = Math.min(10, 3 + Math.floor(palmTracker.speed * 0.45));
+            emitSparkler(palmTracker.x, palmTracker.y, sparkCount, palmTracker.vx, palmTracker.vy);
+
+            // 快速挥掌时沿轨迹连续绽放小烟花
+            if (palmTracker.speed > 9 && now - palmTracker.lastWaveBurstTime > 170) {
+              explodeFirework(
+                palmTracker.x + palmTracker.vx * 1.2,
+                palmTracker.y + palmTracker.vy * 1.2,
+                currentStyle,
+                0.7 + Math.random() * 0.45
+              );
+              palmTracker.lastWaveBurstTime = now;
+            } else if (now - palmTracker.lastBurstTime > 420) {
+              // 掌心直接绽放大小错落的烟花（无升空延迟，贴合掌心）
+              const ox = (Math.random() - 0.5) * 70;
+              const oy = (Math.random() - 0.5) * 60;
+              const pwr = 0.85 + Math.random() * 0.85;
+              explodeFirework(palmTracker.x + ox, palmTracker.y + oy, currentStyle, pwr);
+              if (Math.random() < 0.45) {
+                setTimeout(() => {
+                  if (palmTracker.visible && palmTracker.isOpen) {
+                    explodeFirework(
+                      palmTracker.x + (Math.random() - 0.5) * 140,
+                      palmTracker.y + (Math.random() - 0.5) * 110,
+                      currentStyle,
+                      0.65 + Math.random() * 0.45
+                    );
+                  }
+                }, 130);
+              }
+              palmTracker.lastBurstTime = now;
+            }
+          }
+        }
+
+        // 绘制蓄力光环（鼠标/触控长按）
+        const activeCharge = pointerCharge.active && !pointerCharge.isDragging
+          ? { x: pointerCharge.x, y: pointerCharge.y, elapsed: now - pointerCharge.startTime, threshold: 260 }
+          : camCharge.active
+            ? { x: camCharge.x, y: camCharge.y, elapsed: now - camCharge.startTime, threshold: 100 }
+            : null;
+
+        if (activeCharge && activeCharge.elapsed > activeCharge.threshold) {
+          const progress = Math.min(1, (activeCharge.elapsed - activeCharge.threshold) / 1000);
+          const radius = 16 + progress * 38;
+          ctx.save();
+          ctx.strokeStyle = `rgba(251, 191, 36, ${0.45 + progress * 0.5})`;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(activeCharge.x, activeCharge.y, radius, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = `rgba(251, 191, 36, ${0.12 + progress * 0.2})`;
+          ctx.beginPath();
+          ctx.arc(activeCharge.x, activeCharge.y, radius * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // 更新并绘制火箭
+        for (let i = rockets.length - 1; i >= 0; i--) {
+          const r = rockets[i];
+          r.trail.push({ x: r.x, y: r.y });
+          if (r.trail.length > 8) r.trail.shift();
+
+          r.x += r.vx;
+          r.y += r.vy;
+          r.vy += 0.08;
+
+          ctx.strokeStyle = r.color;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          for (let j = 0; j < r.trail.length; j++) {
+            const pt = r.trail[j];
+            if (j === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          }
+          ctx.lineTo(r.x, r.y);
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(r.x, r.y, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+
+          const distToTarget = Math.hypot(r.x - r.targetX, r.y - r.targetY);
+          if (distToTarget < 18 || r.vy >= -0.5) {
+            if (r.text) {
+              explodeTextFirework(r.x, r.y, r.text);
+            } else {
+              explodeFirework(r.x, r.y, r.style, r.power);
+            }
+            rockets.splice(i, 1);
+          }
+        }
+
+        // 更新并绘制烟花粒子与中心光晕
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+
+        for (let i = flashes.length - 1; i >= 0; i--) {
+          const fl = flashes[i];
+          fl.radius += (fl.maxRadius - fl.radius) * 0.22;
+          fl.alpha -= 0.06;
+          if (fl.alpha <= 0.02) {
+            flashes.splice(i, 1);
+            continue;
+          }
+          const grad = ctx.createRadialGradient(fl.x, fl.y, 0, fl.x, fl.y, fl.radius);
+          grad.addColorStop(0, `rgba(255, 255, 255, ${fl.alpha * 0.7})`);
+          grad.addColorStop(0.4, fl.color);
+          grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.globalAlpha = fl.alpha * 0.55;
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(fl.x, fl.y, fl.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i];
+          p.trail.push({ x: p.x, y: p.y });
+          if (p.trail.length > 8) p.trail.shift();
+
+          p.vx *= p.friction;
+          p.vy *= p.friction;
+          p.vy += p.gravity;
+          p.x += p.vx;
+          p.y += p.vy;
+          p.alpha -= p.decay;
+
+          if (p.alpha <= 0.02) {
+            particles.splice(i, 1);
+            continue;
+          }
+
+          const flicker = p.twinkle ? (Math.random() > 0.3 ? 1 : 0.25) : 1;
+          ctx.globalAlpha = p.alpha * flicker;
+
+          if (p.trail.length > 1) {
+            ctx.strokeStyle = p.color;
+            ctx.lineWidth = p.size * 0.85;
+            ctx.beginPath();
+            ctx.moveTo(p.trail[0].x, p.trail[0].y);
+            for (let j = 1; j < p.trail.length; j++) {
+              ctx.lineTo(p.trail[j].x, p.trail[j].y);
+            }
+            ctx.lineTo(p.x, p.y);
+            ctx.stroke();
+          }
+
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 水面倒影
+          if (p.y < groundY && p.alpha > 0.25) {
+            const mirrorY = groundY + (groundY - p.y) * 0.25;
+            if (mirrorY < height) {
+              ctx.globalAlpha = p.alpha * 0.24;
+              ctx.beginPath();
+              ctx.arc(p.x, mirrorY, p.size * 1.1, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        }
+
+        // 更新并绘制仙女棒粒子
+        for (let i = sparklers.length - 1; i >= 0; i--) {
+          const sp = sparklers[i];
+          sp.x += sp.vx;
+          sp.y += sp.vy;
+          sp.vy += 0.04;
+          sp.alpha -= sp.decay;
+          if (sp.alpha <= 0.02) {
+            sparklers.splice(i, 1);
+            continue;
+          }
+          ctx.globalAlpha = sp.alpha;
+          ctx.fillStyle = sp.color;
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, sp.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      function startAutoShow() {
+        if (autoShowTimer) clearInterval(autoShowTimer);
+        autoShowEnabled = true;
+        autoShowTimer = setInterval(() => {
+          const burstCount = 1 + Math.floor(Math.random() * 3);
+          for (let i = 0; i < burstCount; i++) {
+            setTimeout(() => {
+              const tx = width * (0.1 + Math.random() * 0.8);
+              const ty = height * (0.12 + Math.random() * 0.44);
+              const power = 0.7 + Math.random() * 1.05;
+              launchRocket(tx, ty, { power });
+            }, i * (140 + Math.random() * 180));
+          }
+        }, 950);
+
+        // 进入页面自动表演 10 秒后停止
+        setTimeout(() => {
+          if (autoShowTimer) {
+            clearInterval(autoShowTimer);
+            autoShowTimer = null;
+          }
+          autoShowEnabled = false;
+        }, 10000);
+      }
+
+      // ========================
+      // 摄像头手势识别 (MediaPipe Hands)
+      // ========================
+      let cameraRunning = false;
+      let mediaStream = null;
+      let handsInstance = null;
+      let handLoopId = null;
+      let lastGesture = 'none';
+      let lastFireTime = 0;
+      let processingFrame = false;
+
+      const HAND_CONNECTIONS = [
+        [0, 1], [1, 2], [2, 3], [3, 4],
+        [0, 5], [5, 6], [6, 7], [7, 8],
+        [5, 9], [9, 10], [10, 11], [11, 12],
+        [9, 13], [13, 14], [14, 15], [15, 16],
+        [13, 17], [17, 18], [18, 19], [19, 20],
+        [0, 17]
+      ];
+
+      function classifyHandGesture(lm) {
+        const indexUp = lm[8].y < lm[6].y - 0.02;
+        const middleUp = lm[12].y < lm[10].y - 0.02;
+        const ringUp = lm[16].y < lm[14].y - 0.02;
+        const pinkyUp = lm[20].y < lm[18].y - 0.02;
+
+        const extendedCount = [indexUp, middleUp, ringUp, pinkyUp].filter(Boolean).length;
+        return extendedCount >= 4 ? 'open' : 'other';
+      }
+
+      function drawHandOverlay(landmarks) {
+        const cw = handOverlayCanvas.width;
+        const ch = handOverlayCanvas.height;
+        handOverlayCtx.save();
+        handOverlayCtx.clearRect(0, 0, cw, ch);
+
+        // 镜像绘制摄像头画面
+        handOverlayCtx.translate(cw, 0);
+        handOverlayCtx.scale(-1, 1);
+        handOverlayCtx.drawImage(webcamVideo, 0, 0, cw, ch);
+        handOverlayCtx.restore();
+
+        if (!landmarks) return;
+
+        // 绘制骨骼连线（镜像 X）
+        handOverlayCtx.strokeStyle = '#22d3ee';
+        handOverlayCtx.lineWidth = 2;
+        for (const [a, b] of HAND_CONNECTIONS) {
+          const pa = landmarks[a];
+          const pb = landmarks[b];
+          handOverlayCtx.beginPath();
+          handOverlayCtx.moveTo((1 - pa.x) * cw, pa.y * ch);
+          handOverlayCtx.lineTo((1 - pb.x) * cw, pb.y * ch);
+          handOverlayCtx.stroke();
+        }
+
+        // 绘制关键点
+        for (let i = 0; i < landmarks.length; i++) {
+          const pt = landmarks[i];
+          handOverlayCtx.fillStyle = i % 4 === 0 && i > 0 ? '#fbbf24' : '#ffffff';
+          handOverlayCtx.beginPath();
+          handOverlayCtx.arc((1 - pt.x) * cw, pt.y * ch, 2.8, 0, Math.PI * 2);
+          handOverlayCtx.fill();
+        }
+      }
+
+      function onHandResults(results) {
+        processingFrame = false;
+        if (!cameraRunning) return;
+
+        const landmarks = results.multiHandLandmarks && results.multiHandLandmarks[0];
+        drawHandOverlay(landmarks);
+
+        if (!landmarks) {
+          camGestureBadge.textContent = '请将手掌放入画面';
+          palmTracker.visible = false;
+          palmTracker.isOpen = false;
+          camCharge.active = false;
+          lastGesture = 'none';
+          return;
+        }
+
+        const gesture = classifyHandGesture(landmarks);
+        // 镜像坐标映射到全屏画布（使用掌心中心点 9 号与 0 号的均值更稳）
+        const cxNorm = (landmarks[9].x + landmarks[0].x) * 0.5;
+        const cyNorm = (landmarks[9].y + landmarks[0].y) * 0.5;
+        const palmX = Math.max(36, Math.min(width - 36, (1 - cxNorm) * width));
+        const palmY = Math.max(height * 0.1, Math.min(height * 0.82, cyNorm * height));
+
+        if (!palmTracker.visible) {
+          palmTracker.x = palmX;
+          palmTracker.y = palmY;
+        }
+        palmTracker.visible = true;
+        palmTracker.rawX = palmX;
+        palmTracker.rawY = palmY;
+        palmTracker.isOpen = gesture === 'open';
+        camCharge.active = false;
+
+        if (gesture === 'open') {
+          camGestureBadge.textContent = '🖐️ 烟花随掌心舞动中';
+        } else {
+          camGestureBadge.textContent = '请张开手掌';
+        }
+
+        lastGesture = gesture;
+      }
+
+      async function startCamera() {
+        ensureAudio();
+        if (typeof window.Hands === 'undefined') {
+          showToast('手势模型未能加载（请检查网络），可直接使用鼠标/触屏手势');
+          return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          showToast('当前浏览器不支持摄像头访问，请使用鼠标/触屏手势');
+          return;
+        }
+
+        cameraBtnText.textContent = '正在启动...';
+        showToast('正在请求摄像头并加载手势模型...');
+
+        try {
+          mediaStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
+            audio: false
+          });
+          webcamVideo.srcObject = mediaStream;
+          await webcamVideo.play();
+
+          handOverlayCanvas.width = 320;
+          handOverlayCanvas.height = 240;
+
+          if (!handsInstance) {
+            handsInstance = new window.Hands({
+              locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`
+            });
+            handsInstance.setOptions({
+              maxNumHands: 1,
+              modelComplexity: 1,
+              minDetectionConfidence: 0.65,
+              minTrackingConfidence: 0.6
+            });
+            handsInstance.onResults(onHandResults);
+          }
+
+          cameraRunning = true;
+          cameraPreviewBox.classList.remove('hidden');
+          cameraBtn.classList.add('cam-active-pulse', 'bg-rose-500/25', 'border-rose-400/50', 'text-rose-200');
+          cameraBtn.classList.remove('bg-cyan-500/20', 'border-cyan-400/35', 'text-cyan-200');
+          cameraBtnText.textContent = '关闭摄像头';
+          showToast('摄像头已开启！试试张开手掌、握拳或比“V”');
+
+          const processVideo = async () => {
+            if (!cameraRunning) return;
+            if (!processingFrame && webcamVideo.readyState >= 2) {
+              processingFrame = true;
+              try {
+                await handsInstance.send({ image: webcamVideo });
+              } catch (err) {
+                processingFrame = false;
+              }
+            }
+            handLoopId = requestAnimationFrame(processVideo);
+          };
+          handLoopId = requestAnimationFrame(processVideo);
+        } catch (err) {
+          stopCamera();
+          showToast('未获取到摄像头权限，已保留鼠标/触屏手势模式', 3200);
+        }
+      }
+
+      function stopCamera() {
+        cameraRunning = false;
+        palmTracker.visible = false;
+        palmTracker.isOpen = false;
+        camCharge.active = false;
+        processingFrame = false;
+        if (handLoopId) {
+          cancelAnimationFrame(handLoopId);
+          handLoopId = null;
+        }
+        if (mediaStream) {
+          mediaStream.getTracks().forEach((t) => t.stop());
+          mediaStream = null;
+        }
+        webcamVideo.srcObject = null;
+        cameraPreviewBox.classList.add('hidden');
+        cameraBtn.classList.remove('cam-active-pulse', 'bg-rose-500/25', 'border-rose-400/50', 'text-rose-200');
+        cameraBtn.classList.add('bg-cyan-500/20', 'border-cyan-400/35', 'text-cyan-200');
+        cameraBtnText.textContent = '开启摄像头手势';
+      }
+
+      // 绑定控制按钮事件
+      cameraBtn.addEventListener('click', () => {
+        if (cameraRunning) {
+          stopCamera();
+          showToast('已关闭摄像头手势');
+        } else {
+          startCamera();
+        }
+      });
+
+      soundBtn.addEventListener('click', () => {
+        soundEnabled = !soundEnabled;
+        if (soundEnabled) {
+          ensureAudio();
+          soundBtn.textContent = '🔊 音效开';
+        } else {
+          soundBtn.textContent = '🔇 音效关';
+        }
+      });
+
+      // 3D 倾斜交互：最大 8 度，透视 1000px，放大 1.02 倍，离开后 300ms 平滑复位
+      function attachTilt3D(el) {
+        if (!el) return;
+        el.addEventListener('mousemove', (e) => {
+          const rect = el.getBoundingClientRect();
+          const x = (e.clientX - rect.left) / rect.width;
+          const y = (e.clientY - rect.top) / rect.height;
+          const rotateY = (x - 0.5) * 16;
+          const rotateX = (0.5 - y) * 16;
+          el.style.transition = 'transform 0.08s ease-out';
+          el.style.transform = `perspective(1000px) rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg) scale(1.02)`;
+        });
+        el.addEventListener('mouseleave', () => {
+          el.style.transition = 'transform 300ms ease-out';
+          el.style.transform = 'perspective(1000px) rotateX(0deg) rotateY(0deg) scale(1)';
+        });
+      }
+      function launchCustomTextFirework() {
+        ensureAudio();
+        const txt = (textFireworkInput.value || '2027').trim() || '2027';
+        const tx = width * (0.28 + Math.random() * 0.44);
+        const ty = height * (0.22 + Math.random() * 0.18);
+        launchRocket(tx, ty, { text: txt, power: 1.4 });
+      }
+
+      textFireworkBtn.addEventListener('click', launchCustomTextFirework);
+      textFireworkInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          launchCustomTextFirework();
+        }
+      });
+
+      attachTilt3D(cameraBtn);
+      attachTilt3D(textFireworkBtn);
+      attachTilt3D(soundBtn);
+
+      toggleHudBtn.addEventListener('click', () => {
+        hudHidden = !hudHidden;
+        if (hudHidden) {
+          controlDock.classList.add('opacity-0', 'translate-y-6', 'pointer-events-none');
+          controlDock.querySelector('.glass-panel').classList.remove('pointer-events-auto');
+          toggleHudBtn.textContent = '展开面板';
+        } else {
+          controlDock.classList.remove('opacity-0', 'translate-y-6', 'pointer-events-none');
+          controlDock.querySelector('.glass-panel').classList.add('pointer-events-auto');
+          toggleHudBtn.textContent = '隐藏面板';
+        }
+      });
+
+      function openHelp() {
+        helpModal.classList.remove('hidden');
+      }
+      function closeHelp() {
+        helpModal.classList.add('hidden');
+      }
+      helpBtn.addEventListener('click', openHelp);
+      closeHelpBtn.addEventListener('click', closeHelp);
+      confirmHelpBtn.addEventListener('click', () => {
+        closeHelp();
+        ensureAudio();
+        launchRocket(width * 0.5, height * 0.28);
+      });
+      helpModal.addEventListener('click', (e) => {
+        if (e.target === helpModal) closeHelp();
+      });
+
+      // 初始化
+      window.addEventListener('resize', resizeCanvas);
+      window.onload = () => {
+        resizeCanvas();
+        requestAnimationFrame(animate);
+        // 开场热闹错落烟花
+        const introShots = [
+          { x: 0.22, y: 0.42, style: 'sparkle', power: 0.85, delay: 120 },
+          { x: 0.76, y: 0.34, style: 'willow', power: 1.45, delay: 280 },
+          { x: 0.48, y: 0.20, style: 'chrysanthemum', power: 1.65, delay: 460 },
+          { x: 0.34, y: 0.26, style: 'ring', power: 1.1, delay: 650 },
+          { x: 0.65, y: 0.46, style: 'chrysanthemum', power: 0.9, delay: 820 }
+        ];
+        introShots.forEach((s) => {
+          setTimeout(() => {
+            launchRocket(width * s.x, height * s.y, { style: s.style, power: s.power });
+          }, s.delay);
+        });
+        startAutoShow();
+      };
+    })();
+  </script>
+</body>
+</html>
